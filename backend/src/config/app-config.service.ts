@@ -121,6 +121,10 @@ export class AppConfigService {
     };
   }
 
+  get googleClientId(): string | undefined {
+    return this.get('GOOGLE_CLIENT_ID');
+  }
+
   /** Bosqich 11 — TOTP at-rest shifrlash kaliti, hex qatordan `Buffer`ga oldindan parse qilingan (`totp-secret-cipher.util.ts`). */
   get staffTotpEncryptionKey(): Buffer {
     return Buffer.from(this.get('STAFF_TOTP_ENCRYPTION_KEY'), 'hex');

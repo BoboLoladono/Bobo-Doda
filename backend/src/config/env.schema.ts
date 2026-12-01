@@ -125,6 +125,7 @@ export const envSchema = z
     JWT_REFRESH_TTL: DURATION_SPEC.default('30d'),
     JWT_STAFF_ACCESS_TTL: DURATION_SPEC.default('15m'),
     JWT_STAFF_REFRESH_TTL: DURATION_SPEC.default('8h'),
+    GOOGLE_CLIENT_ID: z.string().optional(),
 
     // Bosqich 11, bo'lim 9 — TOTP siri at-rest shifrlash kaliti (AES-256-GCM,
     // `totp-secret-cipher.util.ts`). `JWT_*_SECRET` bilan BIR XIL qatlam:

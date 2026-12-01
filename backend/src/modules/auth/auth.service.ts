@@ -238,46 +238,108 @@ export class AuthService {
 
   /* ── GOOGLE AUTH — Google OAuth / One Tap orqali kirish ─────────────── */
 
+  private async verifyGoogleIdentity(dto: GoogleAuthDto): Promise<{
+    email: string;
+    googleId: string;
+    fullName?: string;
+  }> {
+    const idToken = dto.idToken?.trim();
+    const accessToken = dto.accessToken?.trim();
+    if (!idToken && !accessToken) {
+      throw new UnauthenticatedError('Google token talab qilinadi', 'UNAUTHENTICATED');
+    }
+
+    const expectedClientId = this.config?.googleClientId?.trim();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      if (idToken) {
+        const verifyRes = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+          { signal: controller.signal },
+        );
+        if (!verifyRes.ok) {
+          throw new UnauthenticatedError('Google ID token tasdiqlanmadi', 'UNAUTHENTICATED');
+        }
+        const payload = (await verifyRes.json()) as {
+          email?: string;
+          email_verified?: boolean | string;
+          name?: string;
+          sub?: string;
+          aud?: string;
+        };
+        if (expectedClientId && payload.aud !== expectedClientId) {
+          throw new UnauthenticatedError('Google token audience mos emas', 'UNAUTHENTICATED');
+        }
+        const verified = payload.email_verified === true || payload.email_verified === 'true';
+        if (!verified || !payload.email || !payload.sub) {
+          throw new UnauthenticatedError("Tasdiqlangan Google hisob ma'lumotlari topilmadi", 'UNAUTHENTICATED');
+        }
+        return {
+          email: payload.email.trim().toLowerCase(),
+          googleId: payload.sub.trim(),
+          fullName: payload.name?.trim() || dto.fullName?.trim(),
+        };
+      }
+
+      const tokenInfoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken!)}`,
+        { signal: controller.signal },
+      );
+      if (!tokenInfoRes.ok) {
+        throw new UnauthenticatedError('Google access token tasdiqlanmadi', 'UNAUTHENTICATED');
+      }
+      const tokenInfo = (await tokenInfoRes.json()) as {
+        email?: string;
+        email_verified?: boolean | string;
+        sub?: string;
+        aud?: string;
+        azp?: string;
+      };
+      if (expectedClientId && tokenInfo.aud !== expectedClientId && tokenInfo.azp !== expectedClientId) {
+        throw new UnauthenticatedError('Google token audience mos emas', 'UNAUTHENTICATED');
+      }
+      const infoVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
+      let email = tokenInfo.email?.trim().toLowerCase();
+      let googleId = tokenInfo.sub?.trim();
+      let fullName = dto.fullName?.trim();
+
+      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      });
+      if (!userInfoRes.ok) {
+        throw new UnauthenticatedError('Google foydalanuvchi profili tasdiqlanmadi', 'UNAUTHENTICATED');
+      }
+      const userInfo = (await userInfoRes.json()) as {
+        email?: string;
+        email_verified?: boolean | string;
+        name?: string;
+        sub?: string;
+      };
+      if (userInfo.email) email = userInfo.email.trim().toLowerCase();
+      if (userInfo.sub) googleId = userInfo.sub.trim();
+      if (userInfo.name) fullName = userInfo.name.trim();
+      const userVerified =
+        infoVerified || userInfo.email_verified === true || userInfo.email_verified === 'true';
+      if (!userVerified || !email || !googleId) {
+        throw new UnauthenticatedError("Tasdiqlangan Google hisob ma'lumotlari topilmadi", 'UNAUTHENTICATED');
+      }
+      return { email, googleId, fullName };
+    } catch (err) {
+      if (err instanceof UnauthenticatedError) throw err;
+      throw new UnauthenticatedError('Google autentifikatsiya xizmati bilan bog‘lanib bo‘lmadi', 'UNAUTHENTICATED');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async googleAuth(dto: GoogleAuthDto, meta?: RequestMeta): Promise<AuthResult> {
-    let email = dto.email?.trim().toLowerCase();
-    let fullName = dto.fullName?.trim();
-    let googleId = dto.googleId?.trim();
-
-    // 1. Agar accessToken yoki idToken berilgan bo'lsa, Google API orqali tekshirish
-    if (dto.accessToken) {
-      try {
-        const verifyRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${dto.accessToken}` },
-        });
-        if (verifyRes.ok) {
-          const payload = (await verifyRes.json()) as { email?: string; name?: string; sub?: string; picture?: string };
-          if (payload.email) email = payload.email.toLowerCase();
-          if (payload.name) fullName = payload.name;
-          if (payload.sub) googleId = payload.sub;
-        }
-      } catch {
-        // Tarmoq yoki test muhitida dto maydonlaridan foydalaniladi
-      }
-    } else if (dto.idToken) {
-      try {
-        const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${dto.idToken}`);
-        if (verifyRes.ok) {
-          const payload = (await verifyRes.json()) as { email?: string; name?: string; sub?: string };
-          if (payload.email) email = payload.email.toLowerCase();
-          if (payload.name) fullName = payload.name;
-          if (payload.sub) googleId = payload.sub;
-        }
-      } catch {
-        // Tarmoq yoki test muhitida dto maydonlaridan foydalaniladi
-      }
-    }
-
-    if (!email && !googleId) {
-      throw new DomainError('INVALID_INPUT', "Google hisob ma'lumotlari yetarli emas");
-    }
+    const { email, googleId, fullName } = await this.verifyGoogleIdentity(dto);
 
     // 2. Mavjud foydalanuvchini email yoki googleId bo'yicha qidirish
-    let user = email ? await this.prisma.user.findFirst({ where: { email } }) : null;
+    let user = await this.prisma.user.findFirst({ where: { email } });
     if (!user && googleId) {
       user = await this.prisma.user.findFirst({
         where: { phone: `+000${googleId.slice(-10)}` },

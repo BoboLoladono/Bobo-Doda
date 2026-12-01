@@ -1,5 +1,6 @@
 import { Prisma, type User } from '@prisma/client';
 import { AuthService } from './auth.service';
+import type { AppConfigService } from '@/config/app-config.service';
 import type { PrismaService } from '@/infra/prisma/prisma.service';
 import type { IdFactory } from '@/common/id/id.factory';
 import type { HashService } from '@/common/security/hash.service';
@@ -50,6 +51,7 @@ function buildService(opts: {
   grantIssueImpl?: () => Promise<string>;
   grantConsumeImpl?: () => Promise<{ phone: string; userId: string | null }>;
   hitImpl?: (key: string) => Promise<{ count: number }>;
+  googleClientId?: string;
 } = {}) {
   const findUnique = jest.fn(async () => opts.findUniqueResult ?? null);
   const findFirst = jest.fn(async () => opts.findFirstResult ?? null);
@@ -88,7 +90,11 @@ function buildService(opts: {
     })),
   } as unknown as RefreshTokenService;
 
-  const service = new AuthService(prisma, ids, hash, limiter, audit, otp, grants, tokens, refreshTokens);
+  const config = opts.googleClientId
+    ? ({ googleClientId: opts.googleClientId, registrationPaused: false } as unknown as AppConfigService)
+    : undefined;
+
+  const service = new AuthService(prisma, ids, hash, limiter, audit, otp, grants, tokens, refreshTokens, config);
   return { service, prisma, hash, limiter, audit, otp, grants, findUnique, create, update, hit, auditRecord, txRefreshToken };
 }
 
@@ -353,8 +359,79 @@ describe('AuthService — parol bilan login (Bosqich 21)', () => {
   });
 
   describe('googleAuth', () => {
-    it('googleAuth — yangi foydalanuvchi yaratadi va sessiya qaytaradi', async () => {
+    const originalFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it('googleAuth — token yo‘q bo‘lsa rad etiladi (email orqali chetlab o‘tish imkonsiz)', async () => {
       const { service, prisma } = buildService();
+      await expect(service.googleAuth({ email: 'victim@gmail.com' })).rejects.toThrow(/Google token/);
+      expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('googleAuth — noto‘g‘ri idToken Google tomonidan rad etilsa kirish bermaydi', async () => {
+      global.fetch = jest.fn(async () => ({ ok: false, status: 400 }) as Response);
+      const { service, prisma } = buildService();
+
+      await expect(
+        service.googleAuth({ idToken: 'forged-token', email: 'victim@gmail.com' }),
+      ).rejects.toThrow(/tasdiqlanmadi/);
+      expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('googleAuth — audience (GOOGLE_CLIENT_ID) mos kelmasa rad etiladi', async () => {
+      global.fetch = jest.fn(
+        async () =>
+          ({
+            ok: true,
+            json: async () => ({
+              email: 'test@gmail.com',
+              email_verified: 'true',
+              sub: '1234567890',
+              aud: 'other-client-id',
+            }),
+          }) as Response,
+      );
+      const { service } = buildService({ googleClientId: 'expected-client-id' });
+
+      await expect(service.googleAuth({ idToken: 'valid-other-app-token' })).rejects.toThrow(/audience/);
+    });
+
+    it('googleAuth — email_verified=false bo‘lsa rad etiladi', async () => {
+      global.fetch = jest.fn(
+        async () =>
+          ({
+            ok: true,
+            json: async () => ({
+              email: 'unverified@gmail.com',
+              email_verified: 'false',
+              sub: '1234567890',
+              aud: 'expected-client-id',
+            }),
+          }) as Response,
+      );
+      const { service } = buildService({ googleClientId: 'expected-client-id' });
+
+      await expect(service.googleAuth({ idToken: 'unverified-token' })).rejects.toThrow(/Tasdiqlangan/);
+    });
+
+    it('googleAuth — tasdiqlangan idToken bilan yangi foydalanuvchi yaratadi va sessiya qaytaradi', async () => {
+      global.fetch = jest.fn(
+        async () =>
+          ({
+            ok: true,
+            json: async () => ({
+              email: 'test@gmail.com',
+              email_verified: 'true',
+              name: 'Google User',
+              sub: '1234567890',
+              aud: 'expected-client-id',
+            }),
+          }) as Response,
+      );
+      const { service, prisma } = buildService({ googleClientId: 'expected-client-id' });
       (prisma.user.findFirst as jest.Mock).mockResolvedValue(null);
       (prisma.user.create as jest.Mock).mockResolvedValue({
         id: 'new-google-user',
@@ -366,19 +443,38 @@ describe('AuthService — parol bilan login (Bosqich 21)', () => {
         googleLinkedAt: new Date(),
       });
 
-      const res = await service.googleAuth({
-        email: 'test@gmail.com',
-        fullName: 'Google User',
-        googleId: '1234567890',
-      });
+      const res = await service.googleAuth({ idToken: 'valid-id-token' });
 
       expect(res.accessToken).toBe('access-token');
       expect(res.isNewUser).toBe(true);
       expect(prisma.user.create).toHaveBeenCalled();
     });
 
-    it('googleAuth — mavjud foydalanuvchini email bo‘yicha topib sessiya beradi', async () => {
-      const { service, prisma } = buildService();
+    it('googleAuth — tasdiqlangan accessToken bilan mavjud foydalanuvchini topib sessiya beradi', async () => {
+      global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('tokeninfo')) {
+          return {
+            ok: true,
+            json: async () => ({
+              email: 'test@gmail.com',
+              email_verified: 'true',
+              sub: '1234567890',
+              aud: 'expected-client-id',
+            }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            email: 'test@gmail.com',
+            email_verified: true,
+            name: 'Existing User',
+            sub: '1234567890',
+          }),
+        } as Response;
+      });
+      const { service, prisma } = buildService({ googleClientId: 'expected-client-id' });
       (prisma.user.findFirst as jest.Mock).mockResolvedValue({
         id: 'existing-user-id',
         email: 'test@gmail.com',
@@ -390,9 +486,7 @@ describe('AuthService — parol bilan login (Bosqich 21)', () => {
       });
       (prisma.user.update as jest.Mock).mockResolvedValue({});
 
-      const res = await service.googleAuth({
-        email: 'test@gmail.com',
-      });
+      const res = await service.googleAuth({ accessToken: 'valid-access-token' });
 
       expect(res.accessToken).toBe('access-token');
       expect(res.isNewUser).toBe(false);

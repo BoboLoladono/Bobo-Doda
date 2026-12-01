@@ -8,6 +8,20 @@ import type { AdminAccount, AdminRole, AdminSession } from "@/lib/admin-types";
  * ARALASHMASLIGI SHART (bo'lim 91-J, xodim va bozor sessiyasi mustaqil).
  */
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
+
+function getStaffApiBase(): string {
+  if (
+    typeof window !== "undefined" &&
+    API_BASE &&
+    window.location.hostname !== "admin.bobololadono.uz" &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1" &&
+    !API_BASE.startsWith(window.location.origin)
+  ) {
+    return "/api/staff-proxy";
+  }
+  return API_BASE;
+}
 const SESSION_KEY = "bd_staff_session";
 
 let accessToken: string | null = null;
@@ -110,7 +124,7 @@ function expireSession(): void {
 async function performRefresh(): Promise<RefreshOutcome> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/staff/auth/refresh`, {
+    res = await fetch(`${getStaffApiBase()}/staff/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -192,7 +206,7 @@ async function rawFetch(path: string, init: StaffHttpInit): Promise<Response> {
   }
   if (init.idempotencyKey) headers.set("Idempotency-Key", init.idempotencyKey);
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-  return fetch(`${API_BASE}${path}`, { ...init, body, headers, credentials: "include" });
+  return fetch(`${getStaffApiBase()}${path}`, { ...init, body, headers, credentials: "include" });
 }
 
 export async function staffHttp<T>(path: string, init: StaffHttpInit = {}, allowRetry = true): Promise<T> {
@@ -239,7 +253,7 @@ export async function staffHttpBlob(pathOrUrl: string, allowRetry = true): Promi
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { headers, credentials: "include" });
+    res = await fetch(`${getStaffApiBase()}${path}`, { headers, credentials: "include" });
   } catch (cause) {
     throw toNetworkError(cause);
   }
