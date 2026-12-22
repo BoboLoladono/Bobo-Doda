@@ -1800,31 +1800,76 @@ export async function listCategoriesAdmin(): Promise<CategoryManagementItem[]> {
   }
 }
 
+export interface SellerApplicationAdminRow {
+  id: string;
+  userId: string;
+  legalName: string;
+  displayName: string;
+  description: string | null;
+  passportNumber?: string | null;
+  inn?: string | null;
+  companyDetails?: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  submittedAt: string;
+  reviewedAt: string | null;
+  rejectionReason: string | null;
+}
+
+export async function listSellerApplicationsQueue(
+  query: { page?: number; perPage?: number; status?: "PENDING" | "APPROVED" | "REJECTED" } = {}
+): Promise<AdminPage<SellerApplicationAdminRow>> {
+  try {
+    const res = await staffHttp<Page<SellerApplicationAdminRow>>(
+      `/staff/seller-applications${staffToQuery({
+        page: query.page ?? 1,
+        perPage: query.perPage ?? 20,
+        status: query.status,
+      })}`
+    );
+    return {
+      items: res.items,
+      page: res.page,
+      perPage: res.perPage,
+      total: res.total,
+      totalPages: res.totalPages,
+      facets: { _all: res.total },
+    };
+  } catch (error) {
+    throw normalizeApiError(error);
+  }
+}
+
+export async function approveSellerApplication(id: string): Promise<void> {
+  try {
+    await staffHttp(`/staff/seller-applications/${id}/approve`, { method: "POST" });
+  } catch (error) {
+    throw normalizeApiError(error);
+  }
+}
+
+export async function rejectSellerApplication(id: string, reason: string): Promise<void> {
+  try {
+    await staffHttp(`/staff/seller-applications/${id}/reject`, {
+      method: "POST",
+      body: { reason },
+    });
+  } catch (error) {
+    throw normalizeApiError(error);
+  }
+}
+
 export async function saveCategory(category: CategoryManagementItem): Promise<CategoryManagementItem[]> {
   try {
     if (category.id && !category.id.startsWith("temp-") && !category.id.startsWith("new-")) {
-      try {
-        await staffHttp(`/staff/categories/${category.id}`, {
-          method: "PATCH",
-          body: {
-            nameUz: category.nameUz,
-            nameRu: category.nameRu,
-            nameEn: category.nameEn,
-            sortOrder: category.order,
-          },
-        });
-      } catch {
-        await staffHttp("/staff/categories", {
-          method: "POST",
-          body: {
-            slug: category.slug,
-            nameUz: category.nameUz,
-            nameRu: category.nameRu,
-            nameEn: category.nameEn,
-            sortOrder: category.order,
-          },
-        });
-      }
+      await staffHttp(`/staff/categories/${category.id}`, {
+        method: "PATCH",
+        body: {
+          nameUz: category.nameUz,
+          nameRu: category.nameRu,
+          nameEn: category.nameEn,
+          sortOrder: category.order,
+        },
+      });
     } else {
       await staffHttp("/staff/categories", {
         method: "POST",

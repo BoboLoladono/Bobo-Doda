@@ -258,6 +258,10 @@ export class AppConfigService {
     return this.get('REGISTRATION_PAUSED');
   }
 
+  get sellerAutoApprove(): boolean {
+    return this.get('SELLER_AUTO_APPROVE');
+  }
+
   /** Bosqich 13 — PlayMobile SMS-Broker. `SMS_PROVIDER=PLAYMOBILE` bo'lsa hammasi majburiy (env.schema.ts). */
   get playMobile(): { apiUrl: string | undefined; login: string | undefined; password: string | undefined; sender: string | undefined } {
     return {

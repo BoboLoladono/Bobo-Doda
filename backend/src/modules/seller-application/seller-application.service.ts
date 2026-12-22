@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma, type SellerApplication, type SellerStatus } from '@prisma/client';
 import { PrismaService } from '@/infra/prisma/prisma.service';
 import { IdFactory } from '@/common/id/id.factory';
 import { DomainError, NotFoundError } from '@/common/errors/domain-error';
 import { AuditService, type AuditActor } from '@/common/audit/audit.service';
 import { OutboxService } from '@/common/outbox/outbox.service';
+import { AppConfigService } from '@/config/app-config.service';
 import { buildPage, type Page } from '@/common/pagination/page-query.dto';
 
 const PRISMA_UNIQUE_VIOLATION = 'P2002';
@@ -22,6 +23,7 @@ export class SellerApplicationService {
     private readonly ids: IdFactory,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    @Optional() private readonly config?: AppConfigService,
   ) {}
 
   async getCurrentForUser(userId: string): Promise<SellerApplication | null> {
@@ -90,7 +92,62 @@ export class SellerApplicationService {
       kycMeta.length > 0 ? `[KYC/AML: ${kycMeta.join(' | ')}]` : undefined,
     ].filter(Boolean).join('\n') || null;
 
+    const autoApprove = this.config?.sellerAutoApprove !== false;
+    const now = new Date();
+
     try {
+      if (autoApprove) {
+        const application = await this.prisma.$transaction(async (tx) => {
+          const created = await tx.sellerApplication.create({
+            data: {
+              id: this.ids.next(),
+              userId,
+              legalName: input.legalName,
+              displayName: input.displayName,
+              description: mergedDescription,
+              status: 'APPROVED',
+              reviewedAt: now,
+              reviewedByStaffId: null,
+            },
+          });
+          await tx.user.update({
+            where: { id: userId },
+            data: {
+              sellerStatus: 'APPROVED',
+              roles: user.roles.includes('SELLER') ? undefined : { push: 'SELLER' },
+            },
+          });
+          await this.audit.record(
+            {
+              actor: { id: userId, type: 'USER', name: input.displayName },
+              action: 'SELLER_APPLICATION_APPROVED',
+              resourceType: 'SELLER_APPLICATION',
+              resourceId: created.id,
+              contextId: userId,
+              newState: {
+                status: 'APPROVED',
+                autoApproved: true,
+                passportNumber: input.passportNumber,
+                inn: input.inn,
+                companyDetails: input.companyDetails,
+              },
+            },
+            tx,
+          );
+          await this.outbox.enqueue(
+            {
+              aggregateType: 'SELLER_APPLICATION',
+              aggregateId: created.id,
+              eventType: 'SELLER_APPLICATION_APPROVED',
+              payload: { userId, autoApproved: true },
+            },
+            tx,
+          );
+          return created;
+        });
+        return application;
+      }
+
       const [application] = await this.prisma.$transaction([
         this.prisma.sellerApplication.create({
           data: {

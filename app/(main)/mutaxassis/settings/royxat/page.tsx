@@ -18,8 +18,6 @@ import type { VerificationStatus } from "@/lib/types";
 
 interface Errors {
   fullName?: string;
-  legalName?: string;
-  displayName?: string;
   description?: string;
 }
 
@@ -48,8 +46,6 @@ export default function RoyxatPage() {
   const { toast } = useToast();
 
   const [fullName, setFullName] = useState("");
-  const [legalName, setLegalName] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -63,12 +59,10 @@ export default function RoyxatPage() {
       .then(([user, app]) => {
         if (user?.fullName) {
           setFullName(user.fullName);
-          setDisplayName((prev) => prev || user.fullName);
         }
         if (app?.status === "rad_etilgan") {
           // Qayta ariza — avvalgi qiymatlarni qulaylik uchun oldindan to'ldiramiz.
-          if (app.legalName) setLegalName(app.legalName);
-          if (app.displayName) setDisplayName(app.displayName);
+          if (!user?.fullName && app.displayName) setFullName(app.displayName);
           if (app.description) setDescription(app.description);
         }
         setApplication(app);
@@ -81,16 +75,10 @@ export default function RoyxatPage() {
 
   function validate(): boolean {
     const next: Errors = {};
-    if (!fullName.trim()) next.fullName = t("onboard.errName");
-    const legal = legalName.trim();
-    if (!legal) next.legalName = t("onboard.errName");
-    else if (legal.length < 2) next.legalName = t("onboard.errNameShort");
-    else if (legal.length > LIMITS.name) next.legalName = t("onboard.errNameLong");
-    const display = displayName.trim();
-    if (!display) next.displayName = t("onboard.errName");
-    else if (display.length < 2) next.displayName = t("onboard.errNameShort");
-    else if (display.length > LIMITS.name) next.displayName = t("onboard.errNameLong");
-    if (description.trim().length > 0 && description.trim().length < 20) next.description = t("onboard.errBio");
+    const name = fullName.trim();
+    if (!name) next.fullName = t("onboard.errName");
+    else if (name.length < 2) next.fullName = t("onboard.errNameShort");
+    else if (name.length > LIMITS.name) next.fullName = t("onboard.errNameLong");
     if (description.trim().length > LIMITS.bio) next.description = t("onboard.errBioLong");
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -102,27 +90,24 @@ export default function RoyxatPage() {
     if (!validate()) return;
     setSubmitting(true);
     try {
-      await usersService.updateName(fullName.trim());
-      // `PATCH /me/profile` `profileDone=true`ni serverga yozadi, lekin
-      // javobni qaytarmaydi (`updateName` — `void`) — lokal sessiya
-      // snapshot'i shu sababli o'zgarmasdi qolib, `/mutaxassis`ga
-      // o'tishda layout guard eski `profileDone=false`ni ko'rib yana
-      // shu sahifaga qaytarib yuborishi mumkin edi. Aniq sinxronlash.
+      const cleanName = fullName.trim();
+      await usersService.updateName(cleanName);
       await authService.refresh();
       await sellerApplicationService.submit({
-        legalName: legalName.trim(),
-        displayName: displayName.trim(),
+        legalName: cleanName,
+        displayName: cleanName,
         description: description.trim() || undefined,
       });
-      toast(t("onboard.applicationSubmitted"));
-      // Qo'lda holat qurish EMAS — bitta haqiqat manbaidan qayta o'qiymiz.
       const fresh = await sellerApplicationService.getCurrent();
       setApplication(fresh);
+      if (fresh?.status === "tasdiqlangan") {
+        toast("Profilingiz faollashtirildi! Endi xizmat qo'shishingiz va ishlarga taklif yuborishingiz mumkin.");
+        router.replace("/mutaxassis");
+        return;
+      }
+      toast(t("onboard.applicationSubmitted"));
     } catch (err) {
       toast(mapApplicationError(err, t), "error");
-      // Ko'p-tab/poyga holati: joriy holat serverda kutilganimizdan farq
-      // qilgan bo'lishi mumkin (masalan boshqa tabda allaqachon yuborilgan) —
-      // sahifa o'zini haqiqiy holatga moslab qayta chizadi.
       sellerApplicationService.getCurrent().then(setApplication).catch(() => {});
     } finally {
       setSubmitting(false);
@@ -187,10 +172,12 @@ export default function RoyxatPage() {
         </div>
       )}
 
-      <h1 className="font-heading text-xl font-bold text-ink">{t("onboard.title")}</h1>
-      <p className="mt-2 text-sm text-muted">{t("onboard.applicationSubtitle")}</p>
+      <h1 className="font-heading text-xl font-bold text-ink">Mutaxassis profilini faollashtirish</h1>
+      <p className="mt-2 text-sm text-muted">
+        Ismingiz va qisqa tavsifingizni kiriting — profil darhol ochiladi, xizmat qo‘shishingiz va ishlarga taklif yuborishingiz mumkin.
+      </p>
 
-      {/* Google bilan muvaffaqiyatli kirilganini tasdiqlovchi status kartochkasi */}
+      {/* Kirilgan hisob tasdiqlovchi kartochka */}
       <div className="mt-4 flex items-center justify-between rounded-2xl border border-line bg-card/60 p-3.5 shadow-sm">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 font-bold">
@@ -200,50 +187,35 @@ export default function RoyxatPage() {
           </div>
           <div className="min-w-0">
             <p className="text-xs text-muted font-medium">{t("onboard.accountBadge") || "Tizimga kirilgan hisob"}:</p>
-            <p className="truncate text-sm font-bold text-ink">{fullName || displayName || "Foydalanuvchi"}</p>
+            <p className="truncate text-sm font-bold text-ink">{fullName || "Foydalanuvchi"}</p>
           </div>
         </div>
         <span className="shrink-0 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-600">
-          Google ✓
+          Faol ✓
         </span>
       </div>
 
       <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-4" noValidate>
         <Input
-          label={t("onboard.fullName")}
+          label="Ism va familiyangiz"
           value={fullName}
           onChange={(e) => setFullName(e.target.value)}
-          placeholder={t("onboard.fullNamePh")}
+          placeholder="Masalan: Ali Valiyev"
+          maxLength={LIMITS.name}
           error={errors.fullName}
         />
-        <Input
-          label={t("onboard.legalName")}
-          value={legalName}
-          onChange={(e) => setLegalName(e.target.value)}
-          placeholder={t("onboard.fullNamePh")}
-          maxLength={LIMITS.name}
-          error={errors.legalName}
-        />
-        <Input
-          label={t("onboard.displayName")}
-          value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
-          placeholder={t("onboard.displayNamePh")}
-          maxLength={LIMITS.name}
-          error={errors.displayName}
-        />
         <Textarea
-          label={t("onboard.bio")}
+          label="Qaysi sohada ishlaysiz? (ixtiyoriy)"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder={t("onboard.bioPh")}
+          placeholder="Masalan: SMM mutaxassisi, logo dizayn, veb-dasturchi..."
           error={errors.description}
           maxLength={LIMITS.bio}
           hint={`${description.length}/${LIMITS.bio}`}
         />
 
         <Button type="submit" size="lg" loading={submitting} className="mt-2 w-full">
-          {isReapply ? t("onboard.reapplyBtn") : t("onboard.submitApplication")}
+          {isReapply ? t("onboard.reapplyBtn") : "Profilni faollashtirish va boshlash"}
         </Button>
       </form>
 

@@ -189,7 +189,7 @@ export default function RoyxatdanOtishPage() {
           type="submit"
           size="lg"
           loading={loading}
-          disabled={loading || !phoneValid || !agreedTerms}
+          disabled={loading}
           className="w-full !h-14 sm:!h-16 !text-base font-bold !rounded-2xl"
         >
           {t("auth.sendCode")}

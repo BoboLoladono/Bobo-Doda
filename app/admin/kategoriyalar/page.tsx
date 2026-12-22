@@ -58,13 +58,13 @@ export default function CategoriesManagementPage() {
 
     try {
       await saveCategory({
-        id: formSlug.trim().toLowerCase(),
+        id: selectedCategory?.id ?? "",
         nameUz: formName.trim(),
         nameRu: formName.trim(),
         nameEn: formName.trim(),
         slug: formSlug.trim().toLowerCase(),
         icon: formIcon.trim() || "📁",
-        order: categories.length + 1,
+        order: selectedCategory ? selectedCategory.order : categories.length + 1,
         serviceCount: selectedCategory ? selectedCategory.serviceCount : 0,
         active: selectedCategory?.active ?? true,
         subcategories: subs,

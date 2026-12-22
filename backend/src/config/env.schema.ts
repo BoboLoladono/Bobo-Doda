@@ -260,6 +260,8 @@ export const envSchema = z
     DEV_EXPOSE_OTP: booleanish.default('false'),
     /** Texnik tozalash vaqtida yangi foydalanuvchi ro'yxatdan o'tishini vaqtincha to'xtatish. */
     REGISTRATION_PAUSED: booleanish.default('false'),
+    /** Mutaxassis arizasi yuborilganda darhol avtomatik tasdiqlash (B varianti — yuqori konversiya). */
+    SELLER_AUTO_APPROVE: booleanish.default('true'),
 
     // ── Outbox notification delivery (Bosqich 10) ───────────────────────
     // Bo'lim 9/10 — PROCESSING holatda "qotib qolgan" qatorni boshqa worker

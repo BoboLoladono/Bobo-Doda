@@ -23,8 +23,10 @@ import { useAdminDeepLink } from "@/lib/hooks/useAdminDeepLink";
 import { adminErrorText } from "@/lib/admin-error-text";
 import { formatDate } from "@/lib/format";
 import { InternalNotesWidget } from "@/components/admin/InternalNotesWidget";
+import { SellerApplicationsTab } from "@/components/admin/SellerApplicationsTab";
 
 export default function VerificationQueuePage() {
+  const [activeTab, setActiveTab] = useState<"applications" | "kyc">("applications");
   const [page, setPage] = useState<AdminPage<AdminVerificationRow> | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [search, setSearch] = useState("");
@@ -219,6 +221,34 @@ export default function VerificationQueuePage() {
      ishlab "Yuklanmoqda..." qaytarardi va pastdagi `<ErrorState>` bloki
      HECH QACHON chizilmasdi — operator abadiy "yuklanmoqda" ekranini
      ko'rar, qayta urinish tugmasi esa o'lik kod edi. */
+  if (activeTab === "applications") {
+    return (
+      <>
+        <AdminPageHeader
+          title="Mutaxassislar va verifikatsiya"
+          description="Yangi mutaxassis arizalarini (avtomatik tasdiqlangan yoki kutilayotgan) va KYC hujjatlarni boshqarish."
+        />
+        <div className="mb-6 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => setActiveTab("applications")}
+          >
+            Mutaxassis arizalari
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setActiveTab("kyc")}
+          >
+            KYC hujjatlar
+          </Button>
+        </div>
+        <SellerApplicationsTab />
+      </>
+    );
+  }
+
   if (loadError) {
     return (
       <>
@@ -226,6 +256,14 @@ export default function VerificationQueuePage() {
         title="KYC shaxsni tasdiqlash arizalari"
         description="Mustaqil mutaxassislardan kelgan shaxsni tasdiqlovchi hujjatlarni xavfsiz ko'rib chiqish navbati."
       />
+        <div className="mb-6 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" onClick={() => setActiveTab("applications")}>
+            Mutaxassis arizalari
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setActiveTab("kyc")}>
+            KYC hujjatlar
+          </Button>
+        </div>
         <ErrorState error={loadError} onRetry={load} />
       </>
     );
@@ -238,6 +276,14 @@ export default function VerificationQueuePage() {
           title="KYC shaxsni tasdiqlash arizalari"
           description="Mustaqil mutaxassislardan kelgan shaxsni tasdiqlovchi hujjatlarni xavfsiz ko'rib chiqish navbati."
         />
+        <div className="mb-6 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" onClick={() => setActiveTab("applications")}>
+            Mutaxassis arizalari
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setActiveTab("kyc")}>
+            KYC hujjatlar
+          </Button>
+        </div>
         <LoadingState message="Arizalar ro'yxati yuklanmoqda..." />
       </>
     );
@@ -249,6 +295,14 @@ export default function VerificationQueuePage() {
         title="KYC shaxsni tasdiqlash arizalari"
         description="Mustaqil mutaxassislardan kelgan shaxsni tasdiqlovchi hujjatlarni xavfsiz ko'rib chiqish navbati."
       />
+      <div className="mb-6 flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" onClick={() => setActiveTab("applications")}>
+          Mutaxassis arizalari
+        </Button>
+        <Button size="sm" variant="primary" onClick={() => setActiveTab("kyc")}>
+          KYC hujjatlar
+        </Button>
+      </div>
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Jami Arizalar" value={stats.total} detail="Barcha vaqtlardagi arizalar" />
