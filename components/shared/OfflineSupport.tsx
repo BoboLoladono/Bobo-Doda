@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { PwaInstallPrompt } from "./PwaInstallPrompt";
 
 export function OfflineSupport() {
   useEffect(() => {
@@ -11,5 +12,5 @@ export function OfflineSupport() {
     });
   }, []);
 
-  return null;
+  return <PwaInstallPrompt />;
 }

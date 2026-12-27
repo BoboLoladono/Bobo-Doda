@@ -1,6 +1,7 @@
-const CACHE = "bobololadono-shell-v1";
+const CACHE = "bobololadono-shell-v2";
 const FALLBACK = "/offline.html";
-const PRIVATE_PATH_PREFIXES = ["/admin", "/xaridor", "/mutaxassis", "/kirish", "/tolov"];
+const PRECACHE_ASSETS = [FALLBACK, "/icon-192.png"];
+const PRIVATE_PATH_PREFIXES = ["/admin", "/rahbariyat", "/xaridor", "/mutaxassis", "/kirish", "/royxatdan-otish", "/tolov", "/api", "/google-callback"];
 
 function canCache(request, response) {
   const url = new URL(request.url);
@@ -11,7 +12,7 @@ function canCache(request, response) {
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.add(FALLBACK)));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE_ASSETS)));
   self.skipWaiting();
 });
 
@@ -32,6 +33,7 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/google-callback") return;
 
   event.respondWith(
     fetch(request)
