@@ -79,6 +79,34 @@ export function resolveAssistantLang(message: string, fallback: Lang): Lang {
 
 const TOPICS: KnowledgeTopic[] = [
   {
+    id: "thanks",
+    priority: 6,
+    patterns: [
+      /^(rahmat|raxmat|tushunarli|tushundim|zo'r|zor|yaxshi|spasibo|blagodaryu|ponyatno|thanks|thank you|got it)\b/i,
+    ],
+    keywords: ["rahmat", "raxmat", "tushunarli", "tushundim", "спасибо", "понятно", "thanks", "thank"],
+    reply: {
+      uz: "Arzimaydi! Yana biror savolingiz bo'lsa, bemalol yozing yoki mikrofon tugmasini bosib ovozli so'rang. Omad tilayman!",
+      ru: "Пожалуйста! Если появятся ещё вопросы — просто напишите или спросите голосом через микрофон. Удачи!",
+      en: "You're welcome! Whenever you have another question, feel free to type or use the microphone button. Good luck!",
+    },
+    links: {
+      uz: [
+        { label: "Bozor sahifasi", href: "/bozor" },
+        { label: "Yordam markazi", href: "/yordam-markazi" },
+      ],
+      ru: [
+        { label: "Биржа", href: "/bozor" },
+        { label: "Центр помощи", href: "/yordam-markazi" },
+      ],
+      en: [
+        { label: "Marketplace", href: "/bozor" },
+        { label: "Help Center", href: "/yordam-markazi" },
+      ],
+    },
+    suggestions: DEFAULT_SUGGESTIONS,
+  },
+  {
     id: "greeting",
     priority: 5,
     patterns: [
