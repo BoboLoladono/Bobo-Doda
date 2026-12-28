@@ -12,6 +12,10 @@ import {
 } from "react";
 import { isAdminSurfaceHost } from "@/lib/admin-routes";
 import type { AssistantLink, AssistantReply } from "@/lib/ai-assistant";
+import {
+  PcmLivePlayer,
+  downsampleFloat32ToInt16Base64,
+} from "@/lib/gemini-live-client";
 import { useT, type Lang } from "@/lib/i18n";
 import { RobotMascot, type MascotState } from "./RobotMascot";
 import { useSupportModal } from "./SupportModalProvider";
@@ -24,83 +28,19 @@ interface ChatMessage {
   suggestSupport?: boolean;
 }
 
-/* Web Speech API turlari (strict TypeScript uchun lokal interfeys). */
-interface SpeechRecognitionResultLike {
-  readonly isFinal: boolean;
-  readonly length: number;
-  0: { readonly transcript: string };
-}
+type LiveStatus = "off" | "connecting" | "active";
 
-interface SpeechRecognitionEventLike {
-  readonly resultIndex: number;
-  readonly results: {
-    readonly length: number;
-    [index: number]: SpeechRecognitionResultLike;
+interface LiveServerMessage {
+  setupComplete?: unknown;
+  serverContent?: {
+    interrupted?: boolean;
+    turnComplete?: boolean;
+    inputTranscription?: { text?: string };
+    outputTranscription?: { text?: string };
+    modelTurn?: {
+      parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }>;
+    };
   };
-}
-
-interface SpeechRecognitionErrorEventLike {
-  readonly error: string;
-}
-
-interface SpeechRecognitionInstance {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  continuous: boolean;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
-
-const SPEECH_LANG_MAP: Record<Lang, string> = {
-  uz: "uz-UZ",
-  ru: "ru-RU",
-  en: "en-US",
-};
-
-function cleanTextForSpeech(raw: string): string {
-  return raw
-    .replace(/\(\/[^)]+\)/g, "")
-    .replace(/[•*#`]/g, " ")
-    .replace(/\n+/g, ". ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function pickVoiceForLang(
-  voices: SpeechSynthesisVoice[],
-  lang: Lang
-): SpeechSynthesisVoice | null {
-  if (voices.length === 0) return null;
-  const targets =
-    lang === "uz"
-      ? ["uz-UZ", "uz", "tr-TR", "tr", "ru-RU"]
-      : lang === "ru"
-        ? ["ru-RU", "ru"]
-        : ["en-US", "en-GB", "en"];
-
-  for (const prefix of targets) {
-    const match = voices.find((v) =>
-      v.lang.toLowerCase().startsWith(prefix.toLowerCase())
-    );
-    if (match) return match;
-  }
-  return voices[0] ?? null;
 }
 
 const COPY: Record<
@@ -110,25 +50,28 @@ const COPY: Record<
     fabBadge: string;
     title: string;
     subtitleIdle: string;
-    subtitleListening: string;
+    subtitleLiveConnecting: string;
+    subtitleLiveListening: string;
     subtitleThinking: string;
     subtitleSpeaking: string;
     welcome: string;
     placeholder: string;
-    placeholderListening: string;
+    placeholderLive: string;
     send: string;
     thinking: string;
     voiceOn: string;
     voiceOff: string;
     voiceToggleTitle: string;
-    micStart: string;
-    micStop: string;
+    liveStart: string;
+    liveStop: string;
+    liveBtnLabel: string;
+    liveBanner: string;
     listenMsg: string;
+    loadingAudioMsg: string;
     stopMsg: string;
-    micUnsupported: string;
     micDenied: string;
-    micNoSpeech: string;
-    ttsUnsupported: string;
+    liveError: string;
+    ttsError: string;
     supportBtn: string;
     resetBtn: string;
     closeBtn: string;
@@ -140,29 +83,32 @@ const COPY: Record<
     fabLabel: "Bobo AI robot yordamchini ochish",
     fabBadge: "Bobo AI",
     title: "Bobo AI",
-    subtitleIdle: "Yozing yoki gapiring • 24/7",
-    subtitleListening: "Tinglayapman, gapiring...",
+    subtitleIdle: "Yozing yoki jonli gaplashing • 24/7",
+    subtitleLiveConnecting: "Jonli ovoz ulanmoqda...",
+    subtitleLiveListening: "Jonli suhbat • Gapiravering...",
     subtitleThinking: "Javob tayyorlanmoqda...",
     subtitleSpeaking: "Ovozli javob bermoqda...",
     welcome:
-      "Assalomu alaykum! Men Bobo AI yordamchiman. Savolingizni yozib yuboring yoki mikrofon tugmasini bosib ovozli so'rang — men yozma ham, ovozda ham javob beraman.",
-    placeholder: "Yozing yoki mikrofonni bosing...",
-    placeholderListening: "Gapiring... tinglayapman",
+      "Assalomu alaykum! Men Bobo AI yordamchiman. Istasangiz yozib so'rang, istasangiz «Jonli suhbat» tugmasini bosib odamga o'xshash tabiiy ovozda bemalol gaplashing.",
+    placeholder: "Savolingizni yozing...",
+    placeholderLive: "Jonli suhbat faol — gapiring yoki yozing...",
     send: "Yuborish",
     thinking: "O'ylayapman...",
     voiceOn: "Ovozli",
     voiceOff: "Ovoz o'chiq",
-    voiceToggleTitle: "AI javoblarini ovoz chiqarib o'qish",
-    micStart: "Ovoz bilan savol berish",
-    micStop: "Mikrofonni to'xtatish",
+    voiceToggleTitle: "Yozma javoblarni ham tabiiy ovozda o'qib berish",
+    liveStart: "Jonli ovozli suhbatni boshlash",
+    liveStop: "Jonli suhbatni tugatish",
+    liveBtnLabel: "Jonli suhbat",
+    liveBanner: "Jonli ovozli rejim faol — bemalol gaplashing, istalgan payt to'xtatib bo'lasiz.",
     listenMsg: "Tinglash",
+    loadingAudioMsg: "Ovoz...",
     stopMsg: "To'xtatish",
-    micUnsupported:
-      "Bu brauzerda ovozli kiritish ishlamaydi — savolingizni yozib yuborishingiz mumkin.",
     micDenied:
-      "Mikrofonga ruxsat berilmadi. Brauzer sozlamasidan ruxsat bering yoki matn orqali yozing.",
-    micNoSpeech: "Ovoz eshitilmadi. Mikrofonni qayta bosib gapiring.",
-    ttsUnsupported: "Ushbu brauzerda ovoz chiqarish qo'llab-quvvatlanmaydi.",
+      "Mikrofonga ruxsat berilmadi. Brauzer manzil satridan mikrofonga ruxsat bering yoki yozma rejimdan foydalaning.",
+    liveError:
+      "Jonli ovozli ulanishda xatolik yuz berdi. Qayta urinib ko'ring yoki yozib so'rang.",
+    ttsError: "Ovozli ijro vaqtincha band, matn orqali o'qishingiz mumkin.",
     supportBtn: "Operatorga yozish",
     resetBtn: "Yangilash",
     closeBtn: "Yopish",
@@ -179,29 +125,32 @@ const COPY: Record<
     fabLabel: "Открыть робота-помощника Bobo AI",
     fabBadge: "Bobo AI",
     title: "Bobo AI",
-    subtitleIdle: "Пишите или говорите • 24/7",
-    subtitleListening: "Слушаю, говорите...",
+    subtitleIdle: "Пишите или общайтесь голосом • 24/7",
+    subtitleLiveConnecting: "Подключаю живой голос...",
+    subtitleLiveListening: "Живой диалог • Говорите...",
     subtitleThinking: "Готовлю ответ...",
-    subtitleSpeaking: "Озвучиваю ответ...",
+    subtitleSpeaking: "Говорит Bobo AI...",
     welcome:
-      "Здравствуйте! Я робот-помощник Bobo AI. Напишите вопрос или нажмите на микрофон, чтобы спросить голосом — отвечу и текстом, и голосом.",
-    placeholder: "Напишите или нажмите микрофон...",
-    placeholderListening: "Говорите... слушаю",
+      "Здравствуйте! Я робот-помощник Bobo AI. Можете писать в чат или нажать «Живой голос» и свободно общаться живым голосом в реальном времени.",
+    placeholder: "Напишите вопрос...",
+    placeholderLive: "Живой диалог активен — говорите или пишите...",
     send: "Отправить",
     thinking: "Думаю...",
     voiceOn: "Голос вкл",
     voiceOff: "Без звука",
-    voiceToggleTitle: "Озвучивать ответы AI голосом",
-    micStart: "Задать вопрос голосом",
-    micStop: "Остановить микрофон",
+    voiceToggleTitle: "Озвучивать текстовые ответы живым голосом",
+    liveStart: "Начать живой голосовой диалог",
+    liveStop: "Завершить голосовой диалог",
+    liveBtnLabel: "Живой голос",
+    liveBanner: "Живой голосовой режим активен — говорите естественно, можно перебивать.",
     listenMsg: "Озвучить",
+    loadingAudioMsg: "Аудио...",
     stopMsg: "Стоп",
-    micUnsupported:
-      "Голосовой ввод не поддерживается этим браузером — напишите вопрос текстом.",
     micDenied:
-      "Доступ к микрофону запрещён. Разрешите его в настройках браузера или введите текст.",
-    micNoSpeech: "Речь не распознана. Нажмите микрофон и скажите ещё раз.",
-    ttsUnsupported: "Озвучивание текста не поддерживается в этом браузере.",
+      "Доступ к микрофону запрещён. Разрешите микрофон в браузере или пишите текстом.",
+    liveError:
+      "Не удалось подключить живой голос. Попробуйте ещё раз или напишите текстом.",
+    ttsError: "Озвучка временно недоступна, ответ доступен в тексте.",
     supportBtn: "Написать оператору",
     resetBtn: "Сбросить",
     closeBtn: "Закрыть",
@@ -218,29 +167,31 @@ const COPY: Record<
     fabLabel: "Open Bobo AI robot assistant",
     fabBadge: "Bobo AI",
     title: "Bobo AI",
-    subtitleIdle: "Type or speak • 24/7",
-    subtitleListening: "Listening, speak now...",
+    subtitleIdle: "Type or talk live • 24/7",
+    subtitleLiveConnecting: "Connecting live voice...",
+    subtitleLiveListening: "Live voice active • Speak now...",
     subtitleThinking: "Preparing answer...",
-    subtitleSpeaking: "Speaking answer...",
+    subtitleSpeaking: "Speaking...",
     welcome:
-      "Hello! I'm Bobo AI. Type your question or tap the mic to speak — I can answer in both text and voice.",
-    placeholder: "Type or tap the mic...",
-    placeholderListening: "Listening... speak now",
+      "Hello! I'm Bobo AI. You can chat via text or tap «Live Voice» to have a natural, real-time voice conversation.",
+    placeholder: "Type your question...",
+    placeholderLive: "Live voice active — speak or type...",
     send: "Send",
     thinking: "Thinking...",
     voiceOn: "Voice on",
     voiceOff: "Muted",
-    voiceToggleTitle: "Read AI replies aloud",
-    micStart: "Speak your question",
-    micStop: "Stop listening",
+    voiceToggleTitle: "Read text replies aloud with natural Gemini voice",
+    liveStart: "Start live voice conversation",
+    liveStop: "End live voice call",
+    liveBtnLabel: "Live Voice",
+    liveBanner: "Live voice session active — speak naturally anytime.",
     listenMsg: "Listen",
+    loadingAudioMsg: "Audio...",
     stopMsg: "Stop",
-    micUnsupported:
-      "Voice input isn't supported in this browser — please type your question.",
     micDenied:
       "Microphone permission was denied. Allow mic access in browser settings or type below.",
-    micNoSpeech: "Didn't catch any speech. Tap the mic and try again.",
-    ttsUnsupported: "Voice playback is not supported in this browser.",
+    liveError: "Live voice connection failed. Please try again or use text chat.",
+    ttsError: "Audio playback temporarily unavailable.",
     supportBtn: "Message support",
     resetBtn: "Reset",
     closeBtn: "Close",
@@ -274,10 +225,12 @@ export function AiAssistantWidget() {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [listening, setListening] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>("off");
+  const [liveSpeaking, setLiveSpeaking] = useState(false);
+  const [ttsLoadingId, setTtsLoadingId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
-  const [voiceAutoPlay, setVoiceAutoPlay] = useState(true);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceAutoPlay, setVoiceAutoPlay] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
     createWelcomeMessage(lang),
   ]);
@@ -285,11 +238,21 @@ export function AiAssistantWidget() {
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const msgSeqRef = useRef(0);
-  const sendMessageRef = useRef<(rawText: string, fromVoice?: boolean) => Promise<void>>(
-    async () => {}
-  );
+
+  // TTS audio playback refs (for text mode)
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
+
+  // Gemini Live session refs
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const liveStreamRef = useRef<MediaStream | null>(null);
+  const liveCaptureCtxRef = useRef<AudioContext | null>(null);
+  const liveProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const livePlayerRef = useRef<PcmLivePlayer | null>(null);
+  const liveUserMsgIdRef = useRef<string | null>(null);
+  const liveAssistantMsgIdRef = useRef<string | null>(null);
 
   const isAdmin =
     !mounted ||
@@ -299,55 +262,332 @@ export function AiAssistantWidget() {
     pathname.startsWith("/google-callback") ||
     isAdminSurfaceHost();
 
-  const stopSpeaking = useCallback(() => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+  const stopTtsAudio = useCallback(() => {
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
     }
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current.currentTime = 0;
+      audioElRef.current = null;
+    }
+    setTtsLoadingId(null);
     setSpeakingId(null);
   }, []);
 
-  const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
+  const stopLiveSession = useCallback(() => {
+    if (liveProcessorRef.current) {
       try {
-        recognitionRef.current.abort();
+        liveProcessorRef.current.disconnect();
+        liveProcessorRef.current.onaudioprocess = null;
       } catch {
         /* ignore */
       }
-      recognitionRef.current = null;
+      liveProcessorRef.current = null;
     }
-    setListening(false);
+    if (liveCaptureCtxRef.current) {
+      if (liveCaptureCtxRef.current.state !== "closed") {
+        void liveCaptureCtxRef.current.close().catch(() => {});
+      }
+      liveCaptureCtxRef.current = null;
+    }
+    if (liveStreamRef.current) {
+      liveStreamRef.current.getTracks().forEach((track) => track.stop());
+      liveStreamRef.current = null;
+    }
+    if (liveWsRef.current) {
+      try {
+        liveWsRef.current.close(1000);
+      } catch {
+        /* ignore */
+      }
+      liveWsRef.current = null;
+    }
+    if (livePlayerRef.current) {
+      livePlayerRef.current.close();
+      livePlayerRef.current = null;
+    }
+    liveUserMsgIdRef.current = null;
+    liveAssistantMsgIdRef.current = null;
+    setLiveSpeaking(false);
+    setLiveStatus("off");
   }, []);
 
-  const speakText = useCallback(
-    (msgId: string, rawContent: string) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        setVoiceNotice(COPY[lang].ttsUnsupported);
+  const playGeminiSpeech = useCallback(
+    async (msgId: string, rawText: string) => {
+      stopTtsAudio();
+      setNotice(null);
+
+      try {
+        let blobUrl = ttsCacheRef.current.get(msgId);
+        if (!blobUrl) {
+          setTtsLoadingId(msgId);
+          const controller = new AbortController();
+          ttsAbortRef.current = controller;
+
+          const res = await fetch("/api/assistant/speak", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: rawText, lang }),
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            throw new Error("TTS_ERROR");
+          }
+          const wavBlob = await res.blob();
+          blobUrl = URL.createObjectURL(wavBlob);
+          ttsCacheRef.current.set(msgId, blobUrl);
+          ttsAbortRef.current = null;
+          setTtsLoadingId(null);
+        }
+
+        const audio = new Audio(blobUrl);
+        audioElRef.current = audio;
+        setSpeakingId(msgId);
+
+        audio.onended = () => {
+          setSpeakingId((prev) => (prev === msgId ? null : prev));
+          if (audioElRef.current === audio) audioElRef.current = null;
+        };
+        audio.onerror = () => {
+          setSpeakingId((prev) => (prev === msgId ? null : prev));
+          if (audioElRef.current === audio) audioElRef.current = null;
+          setNotice(COPY[lang].ttsError);
+        };
+
+        await audio.play();
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setTtsLoadingId(null);
+        setSpeakingId(null);
+        setNotice(COPY[lang].ttsError);
+      }
+    },
+    [lang, stopTtsAudio]
+  );
+
+  const appendLiveTranscript = useCallback(
+    (role: "user" | "assistant", chunk: string) => {
+      if (!chunk) return;
+      const targetRef =
+        role === "user" ? liveUserMsgIdRef : liveAssistantMsgIdRef;
+
+      if (!targetRef.current) {
+        const newId = `${role === "user" ? "lu" : "la"}-${++msgSeqRef.current}`;
+        targetRef.current = newId;
+        setMessages((prev) => [...prev, { id: newId, role, content: chunk }]);
         return;
       }
 
-      const cleaned = cleanTextForSpeech(rawContent);
-      if (!cleaned) return;
-
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.lang = SPEECH_LANG_MAP[lang];
-      utterance.rate = 1;
-
-      const voices = window.speechSynthesis.getVoices();
-      const matched = pickVoiceForLang(voices, lang);
-      if (matched) utterance.voice = matched;
-
-      utterance.onstart = () => setSpeakingId(msgId);
-      utterance.onend = () =>
-        setSpeakingId((prev) => (prev === msgId ? null : prev));
-      utterance.onerror = () =>
-        setSpeakingId((prev) => (prev === msgId ? null : prev));
-
-      setSpeakingId(msgId);
-      window.speechSynthesis.speak(utterance);
+      const activeId = targetRef.current;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === activeId ? { ...m, content: `${m.content}${chunk}` } : m
+        )
+      );
     },
-    [lang]
+    []
   );
+
+  const startLiveSession = useCallback(async () => {
+    if (liveStatus !== "off") {
+      stopLiveSession();
+      return;
+    }
+
+    stopTtsAudio();
+    setNotice(null);
+    setLiveStatus("connecting");
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("NO_MIC_API");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      liveStreamRef.current = stream;
+
+      const player = new PcmLivePlayer((speaking) => setLiveSpeaking(speaking));
+      livePlayerRef.current = player;
+
+      const tokenRes = await fetch("/api/assistant/live-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lang, currentPath: pathname }),
+      });
+
+      const tokenJson = (await tokenRes.json().catch(() => null)) as
+        | {
+            ok: true;
+            token: string;
+            model: string;
+            voiceName: string;
+            systemPrompt: string;
+          }
+        | { ok: false; error?: string }
+        | null;
+
+      if (!tokenRes.ok || !tokenJson || !tokenJson.ok) {
+        throw new Error("LIVE_TOKEN_ERROR");
+      }
+
+      const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(
+        tokenJson.token
+      )}`;
+      const ws = new WebSocket(wsUrl);
+      liveWsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            setup: {
+              model: tokenJson.model,
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: tokenJson.voiceName },
+                  },
+                },
+              },
+              outputAudioTranscription: {},
+              inputAudioTranscription: {},
+              systemInstruction: {
+                parts: [{ text: tokenJson.systemPrompt }],
+              },
+            },
+          })
+        );
+      };
+
+      ws.onmessage = async (event) => {
+        const raw =
+          typeof event.data === "string"
+            ? event.data
+            : event.data instanceof Blob
+              ? await event.data.text()
+              : "";
+        if (!raw) return;
+
+        let msg: LiveServerMessage;
+        try {
+          msg = JSON.parse(raw) as LiveServerMessage;
+        } catch {
+          return;
+        }
+
+        if (msg.setupComplete) {
+          setLiveStatus("active");
+
+          // Start streaming 16kHz PCM mic audio once Gemini Live is ready
+          const captureCtx = new AudioContext();
+          liveCaptureCtxRef.current = captureCtx;
+          if (captureCtx.state === "suspended") {
+            void captureCtx.resume();
+          }
+          const source = captureCtx.createMediaStreamSource(stream);
+          const processor = captureCtx.createScriptProcessor(4096, 1, 1);
+          liveProcessorRef.current = processor;
+
+          // Zero-gain sink prevents microphone feedback echo in speakers
+          const silentGain = captureCtx.createGain();
+          silentGain.gain.value = 0;
+
+          processor.onaudioprocess = (audioEv) => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            const channel = audioEv.inputBuffer.getChannelData(0);
+            const b64 = downsampleFloat32ToInt16Base64(
+              channel,
+              captureCtx.sampleRate,
+              16000
+            );
+            ws.send(
+              JSON.stringify({
+                realtimeInput: {
+                  audio: { mimeType: "audio/pcm;rate=16000", data: b64 },
+                },
+              })
+            );
+          };
+
+          source.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(captureCtx.destination);
+          return;
+        }
+
+        const sc = msg.serverContent;
+        if (!sc) return;
+
+        if (sc.interrupted) {
+          livePlayerRef.current?.interrupt();
+          liveAssistantMsgIdRef.current = null;
+        }
+
+        if (sc.inputTranscription?.text) {
+          liveAssistantMsgIdRef.current = null;
+          appendLiveTranscript("user", sc.inputTranscription.text);
+        }
+
+        if (sc.outputTranscription?.text) {
+          liveUserMsgIdRef.current = null;
+          appendLiveTranscript("assistant", sc.outputTranscription.text);
+        }
+
+        if (sc.modelTurn?.parts) {
+          for (const part of sc.modelTurn.parts) {
+            const b64 = part.inlineData?.data;
+            if (b64) {
+              livePlayerRef.current?.enqueueBase64Pcm(b64);
+            }
+          }
+        }
+
+        if (sc.turnComplete) {
+          liveUserMsgIdRef.current = null;
+          liveAssistantMsgIdRef.current = null;
+        }
+      };
+
+      ws.onerror = () => {
+        setNotice(COPY[lang].liveError);
+        stopLiveSession();
+      };
+
+      ws.onclose = (ev) => {
+        if (ev.code !== 1000 && liveWsRef.current === ws) {
+          setNotice(COPY[lang].liveError);
+        }
+        if (liveWsRef.current === ws) {
+          stopLiveSession();
+        }
+      };
+    } catch (err) {
+      stopLiveSession();
+      if (
+        err instanceof DOMException &&
+        (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+      ) {
+        setNotice(COPY[lang].micDenied);
+      } else {
+        setNotice(COPY[lang].liveError);
+      }
+    }
+  }, [
+    appendLiveTranscript,
+    lang,
+    liveStatus,
+    pathname,
+    stopLiveSession,
+    stopTtsAudio,
+  ]);
 
   useEffect(() => {
     setMessages((prev) => {
@@ -357,7 +597,7 @@ export function AiAssistantWidget() {
       return prev;
     });
     setSuggestions(COPY[lang].starters);
-    setVoiceNotice(null);
+    setNotice(null);
   }, [lang]);
 
   useEffect(() => {
@@ -366,12 +606,12 @@ export function AiAssistantWidget() {
       top: listRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages, open, loading]);
+  }, [messages, open, loading, liveStatus]);
 
   useEffect(() => {
     if (!open) {
-      stopListening();
-      stopSpeaking();
+      stopLiveSession();
+      stopTtsAudio();
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -383,22 +623,47 @@ export function AiAssistantWidget() {
       window.removeEventListener("keydown", onKey);
       window.clearTimeout(timer);
     };
-  }, [open, stopListening, stopSpeaking]);
+  }, [open, stopLiveSession, stopTtsAudio]);
 
   useEffect(() => {
+    const cache = ttsCacheRef.current;
     return () => {
-      stopListening();
-      stopSpeaking();
+      stopLiveSession();
+      stopTtsAudio();
+      for (const url of cache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      cache.clear();
     };
-  }, [stopListening, stopSpeaking]);
+  }, [stopLiveSession, stopTtsAudio]);
 
   const sendMessage = useCallback(
-    async (rawText: string, fromVoice = false) => {
+    async (rawText: string) => {
       const trimmed = rawText.trim();
       if (!trimmed || loading) return;
 
-      stopSpeaking();
-      setVoiceNotice(null);
+      setNotice(null);
+
+      // If Gemini Live call is open, route typed text straight into the active Live session
+      if (
+        liveStatus === "active" &&
+        liveWsRef.current &&
+        liveWsRef.current.readyState === WebSocket.OPEN
+      ) {
+        liveUserMsgIdRef.current = null;
+        liveAssistantMsgIdRef.current = null;
+        setMessages((prev) => [
+          ...prev,
+          { id: `u-${++msgSeqRef.current}`, role: "user", content: trimmed },
+        ]);
+        setInput("");
+        liveWsRef.current.send(
+          JSON.stringify({ realtimeInput: { text: trimmed } })
+        );
+        return;
+      }
+
+      stopTtsAudio();
 
       const userMsg: ChatMessage = {
         id: `u-${++msgSeqRef.current}`,
@@ -449,8 +714,8 @@ export function AiAssistantWidget() {
           setSuggestions(data.suggestions.slice(0, 4));
         }
 
-        if (voiceAutoPlay || fromVoice) {
-          speakText(msgId, data.reply);
+        if (voiceAutoPlay) {
+          void playGeminiSpeech(msgId, data.reply);
         }
       } catch {
         setMessages((prev) => [
@@ -466,85 +731,17 @@ export function AiAssistantWidget() {
         setLoading(false);
       }
     },
-    [lang, loading, messages, pathname, speakText, stopSpeaking, voiceAutoPlay]
+    [
+      lang,
+      liveStatus,
+      loading,
+      messages,
+      pathname,
+      playGeminiSpeech,
+      stopTtsAudio,
+      voiceAutoPlay,
+    ]
   );
-
-  useEffect(() => {
-    sendMessageRef.current = sendMessage;
-  }, [sendMessage]);
-
-  const toggleListening = useCallback(() => {
-    if (listening) {
-      stopListening();
-      return;
-    }
-
-    stopSpeaking();
-    setVoiceNotice(null);
-
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceNotice(COPY[lang].micUnsupported);
-      return;
-    }
-
-    try {
-      const recognition = new Ctor();
-      recognition.lang = SPEECH_LANG_MAP[lang];
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-      recognition.continuous = false;
-
-      let finalTranscript = "";
-      let submitted = false;
-
-      recognition.onresult = (ev) => {
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
-          const piece = ev.results[i]?.[0]?.transcript ?? "";
-          if (ev.results[i]?.isFinal) {
-            finalTranscript += `${piece} `;
-          } else {
-            interim += piece;
-          }
-        }
-        const combined = (finalTranscript || interim).trim();
-        if (combined) setInput(combined);
-
-        const cleanFinal = finalTranscript.trim();
-        if (cleanFinal && !submitted) {
-          submitted = true;
-          recognition.stop();
-          void sendMessageRef.current(cleanFinal, true);
-        }
-      };
-
-      recognition.onerror = (ev) => {
-        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-          setVoiceNotice(COPY[lang].micDenied);
-        } else if (ev.error === "no-speech") {
-          setVoiceNotice(COPY[lang].micNoSpeech);
-        } else if (ev.error !== "aborted") {
-          setVoiceNotice(COPY[lang].micNoSpeech);
-        }
-        setListening(false);
-        recognitionRef.current = null;
-      };
-
-      recognition.onend = () => {
-        setListening(false);
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recognition;
-      setListening(true);
-      recognition.start();
-    } catch {
-      setVoiceNotice(COPY[lang].micUnsupported);
-      setListening(false);
-      recognitionRef.current = null;
-    }
-  }, [lang, listening, stopListening, stopSpeaking]);
 
   if (isAdmin) return null;
 
@@ -554,40 +751,43 @@ export function AiAssistantWidget() {
       pathname
     );
 
-  const mascotState: MascotState = listening
-    ? "listening"
-    : loading
+  const mascotState: MascotState =
+    liveStatus === "connecting" || loading || Boolean(ttsLoadingId)
       ? "thinking"
-      : speakingId
+      : liveSpeaking || Boolean(speakingId)
         ? "speaking"
-        : "idle";
+        : liveStatus === "active"
+          ? "listening"
+          : "idle";
 
-  const subtitleText = listening
-    ? copy.subtitleListening
-    : loading
-      ? copy.subtitleThinking
-      : speakingId
+  const subtitleText =
+    liveStatus === "connecting"
+      ? copy.subtitleLiveConnecting
+      : liveSpeaking || Boolean(speakingId)
         ? copy.subtitleSpeaking
-        : copy.subtitleIdle;
+        : liveStatus === "active"
+          ? copy.subtitleLiveListening
+          : loading || Boolean(ttsLoadingId)
+            ? copy.subtitleThinking
+            : copy.subtitleIdle;
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (listening) stopListening();
-    void sendMessage(input, false);
+    void sendMessage(input);
   }
 
   function handleReset() {
-    stopListening();
-    stopSpeaking();
-    setVoiceNotice(null);
+    stopLiveSession();
+    stopTtsAudio();
+    setNotice(null);
     setMessages([createWelcomeMessage(lang)]);
     setSuggestions(copy.starters);
     setInput("");
   }
 
   function handleOpenSupport() {
-    stopListening();
-    stopSpeaking();
+    stopLiveSession();
+    stopTtsAudio();
     setOpen(false);
     openSupportModal({ source: "ai-assistant", route: pathname || "/" });
   }
@@ -622,7 +822,7 @@ export function AiAssistantWidget() {
         <section
           role="dialog"
           aria-label={copy.title}
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-50 flex h-[min(560px,calc(100dvh-2rem))] sm:w-[400px] flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink shadow-2xl"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 z-50 flex h-[min(570px,calc(100dvh-2rem))] sm:w-[410px] flex-col overflow-hidden rounded-2xl border border-line bg-card text-ink shadow-2xl"
         >
           <header className="flex items-center justify-between gap-2 border-b border-line bg-bg/90 px-3.5 py-2.5 backdrop-blur-sm">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -635,13 +835,13 @@ export function AiAssistantWidget() {
                   <span
                     aria-hidden="true"
                     className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                      listening
-                        ? "bg-sky-500 animate-ping"
-                        : speakingId
+                      liveStatus === "active"
+                        ? liveSpeaking
                           ? "bg-emerald-500 animate-pulse"
-                          : loading
-                            ? "bg-amber-500 animate-pulse"
-                            : "bg-emerald-500"
+                          : "bg-sky-500 animate-ping"
+                        : liveStatus === "connecting" || loading || Boolean(ttsLoadingId)
+                          ? "bg-amber-500 animate-pulse"
+                          : "bg-emerald-500"
                     }`}
                   />
                   <span className="truncate">{subtitleText}</span>
@@ -652,18 +852,13 @@ export function AiAssistantWidget() {
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  const next = !voiceAutoPlay;
-                  setVoiceAutoPlay(next);
-                  if (!next) stopSpeaking();
-                }}
-                title={copy.voiceToggleTitle}
-                aria-label={copy.voiceToggleTitle}
-                aria-pressed={voiceAutoPlay}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                  voiceAutoPlay
-                    ? "border-primary/40 bg-primary/10 text-primary"
-                    : "border-line bg-card text-muted hover:text-ink"
+                onClick={() => void startLiveSession()}
+                aria-label={liveStatus === "off" ? copy.liveStart : copy.liveStop}
+                title={liveStatus === "off" ? copy.liveStart : copy.liveStop}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                  liveStatus !== "off"
+                    ? "border-rose-500 bg-rose-500 text-white shadow-sm"
+                    : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
                 }`}
               >
                 <svg
@@ -676,30 +871,72 @@ export function AiAssistantWidget() {
                   strokeLinejoin="round"
                   className="h-3.5 w-3.5"
                 >
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                  {voiceAutoPlay ? (
-                    <>
-                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                    </>
-                  ) : (
-                    <line x1="22" y1="9" x2="16" y2="15" />
-                  )}
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
                 </svg>
-                <span className="hidden sm:inline">
-                  {voiceAutoPlay ? copy.voiceOn : copy.voiceOff}
-                </span>
+                <span>{liveStatus === "off" ? copy.liveBtnLabel : copy.stopMsg}</span>
               </button>
+
+              {liveStatus === "off" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !voiceAutoPlay;
+                    setVoiceAutoPlay(next);
+                    if (!next) stopTtsAudio();
+                  }}
+                  title={copy.voiceToggleTitle}
+                  aria-label={copy.voiceToggleTitle}
+                  aria-pressed={voiceAutoPlay}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+                    voiceAutoPlay
+                      ? "border-primary/40 bg-primary/10 text-primary"
+                      : "border-line bg-card text-muted hover:text-ink"
+                  }`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3.5 w-3.5"
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    {voiceAutoPlay ? (
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                    ) : (
+                      <line x1="22" y1="9" x2="16" y2="15" />
+                    )}
+                  </svg>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={handleReset}
                 title={copy.resetBtn}
                 aria-label={copy.resetBtn}
-                className="rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-line/40 hover:text-ink transition-colors"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-line/40 hover:text-ink transition-colors"
               >
-                {copy.resetBtn}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-3.5 w-3.5"
+                >
+                  <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
               </button>
+
               <button
                 type="button"
                 onClick={() => setOpen(false)}
@@ -723,12 +960,42 @@ export function AiAssistantWidget() {
             </div>
           </header>
 
+          {liveStatus !== "off" && (
+            <div className="flex items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    liveStatus === "connecting"
+                      ? "bg-amber-500 animate-pulse"
+                      : liveSpeaking
+                        ? "bg-emerald-500 animate-pulse"
+                        : "bg-sky-500 animate-ping"
+                  }`}
+                />
+                <span className="truncate">
+                  {liveStatus === "connecting"
+                    ? copy.subtitleLiveConnecting
+                    : copy.liveBanner}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={stopLiveSession}
+                className="shrink-0 rounded-full bg-rose-500 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-600 transition-colors"
+              >
+                {copy.stopMsg}
+              </button>
+            </div>
+          )}
+
           <div
             ref={listRef}
             className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5 text-[13px] leading-relaxed"
           >
             {messages.map((msg) => {
               const isThisSpeaking = speakingId === msg.id;
+              const isThisLoadingAudio = ttsLoadingId === msg.id;
               return (
                 <div
                   key={msg.id}
@@ -746,40 +1013,49 @@ export function AiAssistantWidget() {
 
                   {msg.role === "assistant" && (
                     <div className="mt-1.5 flex max-w-[92%] flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          isThisSpeaking
-                            ? stopSpeaking()
-                            : speakText(msg.id, msg.content)
-                        }
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                          isThisSpeaking
-                            ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                            : "border-line bg-bg text-muted hover:border-primary/40 hover:text-ink"
-                        }`}
-                      >
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          className="h-3 w-3"
+                      {liveStatus === "off" && (
+                        <button
+                          type="button"
+                          disabled={isThisLoadingAudio}
+                          onClick={() =>
+                            isThisSpeaking
+                              ? stopTtsAudio()
+                              : void playGeminiSpeech(msg.id, msg.content)
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                            isThisSpeaking
+                              ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              : "border-line bg-bg text-muted hover:border-primary/40 hover:text-ink"
+                          }`}
                         >
-                          {isThisSpeaking ? (
-                            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-                          ) : (
-                            <>
-                              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                            </>
-                          )}
-                        </svg>
-                        <span>{isThisSpeaking ? copy.stopMsg : copy.listenMsg}</span>
-                      </button>
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="h-3 w-3"
+                          >
+                            {isThisSpeaking ? (
+                              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                            ) : (
+                              <>
+                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                              </>
+                            )}
+                          </svg>
+                          <span>
+                            {isThisLoadingAudio
+                              ? copy.loadingAudioMsg
+                              : isThisSpeaking
+                                ? copy.stopMsg
+                                : copy.listenMsg}
+                          </span>
+                        </button>
+                      )}
 
                       {msg.links?.map((link) => (
                         <Link
@@ -817,20 +1093,20 @@ export function AiAssistantWidget() {
             )}
           </div>
 
-          {voiceNotice && (
+          {notice && (
             <div className="border-t border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
-              {voiceNotice}
+              {notice}
             </div>
           )}
 
-          {suggestions.length > 0 && !loading && (
+          {suggestions.length > 0 && !loading && liveStatus === "off" && (
             <div className="border-t border-line/70 bg-bg/50 px-3 py-2">
               <div className="flex flex-wrap gap-1.5">
                 {suggestions.map((q) => (
                   <button
                     key={q}
                     type="button"
-                    onClick={() => void sendMessage(q, false)}
+                    onClick={() => void sendMessage(q)}
                     className="rounded-full border border-line bg-card px-2.5 py-1 text-left text-[11px] font-medium text-ink hover:border-primary/50 hover:text-primary transition-colors"
                   >
                     {q}
@@ -846,12 +1122,12 @@ export function AiAssistantWidget() {
           >
             <button
               type="button"
-              onClick={toggleListening}
+              onClick={() => void startLiveSession()}
               disabled={loading}
-              title={listening ? copy.micStop : copy.micStart}
-              aria-label={listening ? copy.micStop : copy.micStart}
-              className={`relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-all disabled:opacity-50 ${
-                listening
+              title={liveStatus === "off" ? copy.liveStart : copy.liveStop}
+              aria-label={liveStatus === "off" ? copy.liveStart : copy.liveStop}
+              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-all disabled:opacity-50 ${
+                liveStatus !== "off"
                   ? "border-rose-500 bg-rose-500 text-white shadow-md ring-4 ring-rose-500/25"
                   : "border-line bg-bg text-ink hover:border-primary/60 hover:text-primary"
               }`}
@@ -878,7 +1154,9 @@ export function AiAssistantWidget() {
               value={input}
               maxLength={600}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={listening ? copy.placeholderListening : copy.placeholder}
+              placeholder={
+                liveStatus === "active" ? copy.placeholderLive : copy.placeholder
+              }
               aria-label={copy.placeholder}
               disabled={loading}
               className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-xs text-ink placeholder:text-muted focus:border-primary focus:outline-none disabled:opacity-60"

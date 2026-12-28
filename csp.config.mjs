@@ -60,6 +60,7 @@ export function buildCsp(apiUrl = process.env.NEXT_PUBLIC_API_URL) {
     "https://*.google-analytics.com",
     "https://*.analytics.google.com",
     "https://*.googletagmanager.com",
+    "wss://generativelanguage.googleapis.com",
   ].filter(Boolean).join(" ");
 
   return [
@@ -90,7 +91,7 @@ export function securityHeaders(apiUrl) {
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     {
       key: "Permissions-Policy",
-      value: "camera=(), microphone=(), geolocation=()",
+      value: "camera=(), microphone=(self), geolocation=()",
     },
     { key: "X-DNS-Prefetch-Control", value: "off" },
     /* HSTS — HTTPS'ni majburiy qiladi (downgrade/SSL-strip himoyasi).
