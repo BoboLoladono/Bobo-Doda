@@ -13,6 +13,7 @@ import { ToastProvider } from "@/components/ui/Toast";
 import { OfflineSupport } from "@/components/shared/OfflineSupport";
 import { SupportModalProvider } from "@/components/shared/SupportModalProvider";
 import { PageFeedbackWidget } from "@/components/shared/PageFeedbackWidget";
+import { AiAssistantWidget } from "@/components/shared/AiAssistantWidget";
 import { InactivityTimeout } from "@/components/shared/InactivityTimeout";
 import { GoogleTagManager } from "@/components/analytics/GoogleTagManager";
 
@@ -92,6 +93,7 @@ export default async function RootLayout({
               <InactivityTimeout />
               {children}
               <PageFeedbackWidget />
+              <AiAssistantWidget />
             </SupportModalProvider>
           </ToastProvider>
         </LanguageProvider>
